@@ -5009,12 +5009,12 @@ function cleanupGhostBackfill(ds){
   });
   if(removed>0){console.log('🗑 清掉重複 GC 補簽',removed,'筆（'+ds+'）');save();}
 }
-// 抽成獨立函式：renderGcSettle 比對完日曆、可能自動補一筆簽到紀錄之後，需要重畫這塊清單，
-// 但不能整個 renderDaily() 重來一次（會再觸發一次 renderGcSettle，變成無窮迴圈）
 // 上課堂數統計（2026-11-30 老闆要一眼看到「這週上了幾堂」）：今天／該週（週一～週日）／該月。
-// 口徑跟核對課堂清單一致：課卡簽到（含 GC 比對補的未簽到、課卡已用完那筆）＋體驗課＋日曆核銷；
-// 不算紙本補登（進系統前上完的課）、請假、場租；學員已刪除的簽到記錄清單上看不到，這裡也不算。
+// 口徑跟核對課堂清單一致：課卡簽到（含 GC 比對補的未簽到、課卡已用完那筆）＋體驗課＋日曆核銷＋場租；
+// 不算紙本補登（進系統前上完的課）、請假；學員已刪除的簽到記錄清單上看不到，這裡也不算。
 // 日曆核銷如果同一位學員同一天已經有簽到記錄（重複計薪那種），只算一堂，比對方式同 findDupWageEntries。
+// 場租只算「實際使用」那種（核對課堂／首頁標記的，現金、轉帳、扣薪、預付扣堂都算）；
+// 「預付購買 N 堂」那筆（saveManualRentIncome，帶 sessions）是買堂數不是上課，不算。日曆上還沒標記的場租不算（同日曆核銷）。
 function classCountsIn(from,to){
   const inR=d=>!!d&&d>=from&&d<=to;
   const recs=R.filter(r=>inR(r.date)&&!isPaperRec(r)&&S.some(x=>x.id===r.sid));
@@ -5024,8 +5024,9 @@ function classCountsIn(from,to){
     const gp=(g.phone||'').replace(/\D/g,'').slice(-8);
     return !recs.some(r=>{const s=S.find(x=>x.id===r.sid);return s&&r.date===g.date&&(s.name===g.name||(gp&&(s.phone||'').replace(/\D/g,'').slice(-8)===gp))});
   });
+  const rents=RENT.filter(r=>inR(r.date)&&!r.sessions);
   const pending=recs.filter(r=>!r.confirmed).length+trials.filter(t=>!t.confirmed).length;
-  return{total:recs.length+trials.length+gws.length,trial:trials.length,gc:gws.length,pending};
+  return{total:recs.length+trials.length+gws.length+rents.length,trial:trials.length,gc:gws.length,rent:rents.length,pending};
 }
 function renderClassCounts(ds){
   const el=document.getElementById('dailyCounts');if(!el)return;
@@ -5037,7 +5038,7 @@ function renderClassCounts(ds){
   const md=s=>{const p=parseDate(s);return(p.getMonth()+1)+'/'+p.getDate()};
   const tile=(label,c)=>{
     // 每一項各自不斷行（手機三欄很窄，「日曆核銷」跟數字不能被拆到兩行）
-    const sub=[c.trial?'含體驗 '+c.trial:'',c.gc?'日曆核銷 '+c.gc:'',c.pending?'<b style="color:var(--orange);font-weight:inherit">待確認 '+c.pending+'</b>':''].filter(Boolean).map(x=>'<span style="white-space:nowrap">'+x+'</span>').join('・');
+    const sub=[c.trial?'含體驗 '+c.trial:'',c.gc?'日曆核銷 '+c.gc:'',c.rent?'場租 '+c.rent:'',c.pending?'<b style="color:var(--orange);font-weight:inherit">待確認 '+c.pending+'</b>':''].filter(Boolean).map(x=>'<span style="white-space:nowrap">'+x+'</span>').join('・');
     return`<div class="stat-card" style="padding:12px 14px"><div class="stat-label" style="margin-bottom:4px">${label}</div><div class="stat-value">${c.total}<span style="font-size:15px;color:var(--ink3);margin-left:4px">堂</span></div>${sub?`<div style="font-size:13px;color:var(--ink3);margin-top:4px;line-height:1.5">${sub}</div>`:''}</div>`;
   };
   el.innerHTML=`<div class="stat-row" style="margin-bottom:14px">
@@ -5046,6 +5047,8 @@ function renderClassCounts(ds){
     ${tile((d.getMonth()+1)+'月',classCountsIn(ms,me))}
   </div>`;
 }
+// 抽成獨立函式：renderGcSettle 比對完日曆、可能自動補一筆簽到紀錄之後，需要重畫這塊清單，
+// 但不能整個 renderDaily() 重來一次（會再觸發一次 renderGcSettle，變成無窮迴圈）
 function renderDailyList(ds){
   cleanupGhostBackfill(ds);
   renderClassCounts(ds);
