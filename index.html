@@ -995,6 +995,7 @@ const db={
           <div><div style="font-family:&#39;Noto Serif TC&#39;,serif;font-size:18px;letter-spacing:2px" id="aDayTtl"></div><div style="font-size:13px;color:var(--ink3);margin-top:3px">確認／核銷後計入師資費</div></div>
           <div class="date-nav"><button class="dnav-btn" onclick="shiftDay(-1)">‹</button><div class="dnav-lbl" id="aDayShort"></div><button class="dnav-btn" onclick="shiftDay(1)">›</button></div>
         </div>
+        <div id="dailyCounts"></div>
         <div id="dailyContent"></div>
       </div>
       <div id="wageSubWage" style="display:none">
@@ -5010,8 +5011,44 @@ function cleanupGhostBackfill(ds){
 }
 // 抽成獨立函式：renderGcSettle 比對完日曆、可能自動補一筆簽到紀錄之後，需要重畫這塊清單，
 // 但不能整個 renderDaily() 重來一次（會再觸發一次 renderGcSettle，變成無窮迴圈）
+// 上課堂數統計（2026-11-30 老闆要一眼看到「這週上了幾堂」）：今天／該週（週一～週日）／該月。
+// 口徑跟核對課堂清單一致：課卡簽到（含 GC 比對補的未簽到、課卡已用完那筆）＋體驗課＋日曆核銷；
+// 不算紙本補登（進系統前上完的課）、請假、場租；學員已刪除的簽到記錄清單上看不到，這裡也不算。
+// 日曆核銷如果同一位學員同一天已經有簽到記錄（重複計薪那種），只算一堂，比對方式同 findDupWageEntries。
+function classCountsIn(from,to){
+  const inR=d=>!!d&&d>=from&&d<=to;
+  const recs=R.filter(r=>inR(r.date)&&!isPaperRec(r)&&S.some(x=>x.id===r.sid));
+  const trials=T.filter(t=>inR(t.date));
+  const gws=GW.filter(g=>{
+    if(!inR(g.date))return false;
+    const gp=(g.phone||'').replace(/\D/g,'').slice(-8);
+    return !recs.some(r=>{const s=S.find(x=>x.id===r.sid);return s&&r.date===g.date&&(s.name===g.name||(gp&&(s.phone||'').replace(/\D/g,'').slice(-8)===gp))});
+  });
+  const pending=recs.filter(r=>!r.confirmed).length+trials.filter(t=>!t.confirmed).length;
+  return{total:recs.length+trials.length+gws.length,trial:trials.length,gc:gws.length,pending};
+}
+function renderClassCounts(ds){
+  const el=document.getElementById('dailyCounts');if(!el)return;
+  const d=parseDate(ds);const td=todayStr();
+  const mon=new Date(d.getFullYear(),d.getMonth(),d.getDate()-((d.getDay()+6)%7));
+  const sun=new Date(mon.getFullYear(),mon.getMonth(),mon.getDate()+6);
+  const ws=fmt(mon),we=fmt(sun);
+  const ms=ds.slice(0,8)+'01',me=ds.slice(0,8)+'31';
+  const md=s=>{const p=parseDate(s);return(p.getMonth()+1)+'/'+p.getDate()};
+  const tile=(label,c)=>{
+    // 每一項各自不斷行（手機三欄很窄，「日曆核銷」跟數字不能被拆到兩行）
+    const sub=[c.trial?'含體驗 '+c.trial:'',c.gc?'日曆核銷 '+c.gc:'',c.pending?'<b style="color:var(--orange);font-weight:inherit">待確認 '+c.pending+'</b>':''].filter(Boolean).map(x=>'<span style="white-space:nowrap">'+x+'</span>').join('・');
+    return`<div class="stat-card" style="padding:12px 14px"><div class="stat-label" style="margin-bottom:4px">${label}</div><div class="stat-value">${c.total}<span style="font-size:15px;color:var(--ink3);margin-left:4px">堂</span></div>${sub?`<div style="font-size:13px;color:var(--ink3);margin-top:4px;line-height:1.5">${sub}</div>`:''}</div>`;
+  };
+  el.innerHTML=`<div class="stat-row" style="margin-bottom:14px">
+    ${tile(ds===td?'今天':md(ds),classCountsIn(ds,ds))}
+    ${tile((td>=ws&&td<=we?'本週':'該週')+' '+md(ws)+'～'+md(we),classCountsIn(ws,we))}
+    ${tile((d.getMonth()+1)+'月',classCountsIn(ms,me))}
+  </div>`;
+}
 function renderDailyList(ds){
   cleanupGhostBackfill(ds);
+  renderClassCounts(ds);
   // 紙本補登不是當天上的課、不計薪，不列進核對課堂（只在最下方提示有幾筆）
   const paperRecs=R.filter(r=>r.date===ds&&isPaperRec(r));
   const recs=R.filter(r=>r.date===ds&&!isPaperRec(r));
