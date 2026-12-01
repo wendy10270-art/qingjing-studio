@@ -5171,6 +5171,24 @@ function cleanGcName(n){return String(n||'').replace(/[，,、\s]+$/,'').trim()}
 // 場租辨識：標題（| 前）只要包含「場租」二字，| 後面接的其實是老師本人名字，不是學員
 function gcIsRent(type){return /場租/.test(type||'')}
 function gcRentLabel(type){const t=(type||'').replace(/場租/g,'').trim();return t||'場租'}
+// 場地租借（報名分潤，如狗狗瑜伽，2026-11-30）：排在輕境自己的主日曆（primary），不在任何老師日曆上，
+// 標題像「（4位）狗狗瑜伽課場地租借」，沒有「類型｜名字」格式，GC.parseTitle 讀不到，所以另外辨識。
+// 只挑標題有「場地租借」的事件，主日曆上其他行程一律不碰（不比對學員、不補簽）。
+// 取消照慣例看標題文字（不是 STATUS）；全天事件沒有時間、不當成一堂課。
+// key 用 ev.id 不用 iCalUID：每週重複的事件各週共用 iCalUID，會變成「上週標記過、這週標不了」。
+function gcIsShareRentEv(ev){
+  const t=(ev&&ev.summary)||'';
+  return /場地租借/.test(t)&&!/取消/.test(t)&&!!(ev.start&&ev.start.dateTime);
+}
+function gcShareRentEvent(ev){
+  const notes=[];
+  const name=(ev.summary||'').replace(/[\(（]([^)\)）]*)[\)）]/g,(_,n)=>{notes.push(n.trim());return''}).replace(/場地租借/g,'').replace(/課\s*$/,'').trim();
+  return{key:ev.id,teacher:name||'場地租借',time:GC.getTime(ev),label:'場地租借・報名分潤',note:notes.join('・'),share:true};
+}
+async function gcShareRentEventsOn(ds){
+  try{return(await GC.dayEvents('primary',ds)).filter(gcIsShareRentEv).map(gcShareRentEvent);}
+  catch(e){console.warn('主日曆場地租借讀取失敗:',e);return[];}
+}
 function gcGuessFee(teacher,type){
   const t=type||'';
   const ratio=(t.match(/1on\d/)||['1on1'])[0];
@@ -5287,16 +5305,19 @@ const RENT_MODE_STYLE={
   deduct:{bg:'#FDECEA',border:'var(--red3)',color:'var(--red)',text:'扣薪資'},
   cash:{bg:'var(--green2)',border:'var(--green3)',color:'var(--green)',text:'已付現金'},
   transfer:{bg:'#FFF4E5',border:'#F0C896',color:'#B9770E',text:'發薪日轉帳'},
-  prepaid:{bg:'var(--gold4)',border:'var(--gold2)',color:'var(--gold)',text:'扣堂數'}
+  prepaid:{bg:'var(--gold4)',border:'var(--gold2)',color:'var(--gold)',text:'扣堂數'},
+  share:{bg:'var(--teal2)',border:'var(--teal3)',color:'var(--teal)',text:'報名分潤'}
 };
+// 場租列的名字：老師場租寫「X 老師」；場地租借（報名分潤）是活動名（如狗狗瑜伽），不加「老師」
+function rentWho(x){return hEsc(x.teacher)+(x.share||x.mode==='share'?'':' 老師')}
 function _buildRentCardHTML(ds,rentEvents){
   const dayRent=RENT.filter(r=>r.date===ds);
   const orphanRent=dayRent.filter(r=>!rentEvents.some(e=>e.key===r.gcKey));
   if(!rentEvents.length&&!orphanRent.length)return'';
   const modeChip=r=>{
     const st=RENT_MODE_STYLE[r.mode]||RENT_MODE_STYLE.cash;
-    const amount=r.mode==='prepaid'?'剩'+(r.remainingAfter??'?')+'堂':(r.mode==='deduct'?'－':'')+'$'+(r.fee||0).toLocaleString();
-    return`<span style="font-size:14px;color:${st.color}">${amount}</span><span style="font-size:13px;background:${st.bg};color:${st.color};border:1px solid ${st.border};border-radius:20px;padding:2px 9px">${st.text}</span>`;
+    const amount=r.mode==='prepaid'?'剩'+(r.remainingAfter??'?')+'堂':r.feePending?'金額待補 ✏️':(r.mode==='deduct'?'－':'')+'$'+(r.fee||0).toLocaleString()+(r.mode==='share'?' ✏️':'');
+    return`<span style="font-size:14px;color:${r.feePending?'var(--orange)':st.color}">${amount}</span><span style="font-size:13px;background:${st.bg};color:${st.color};border:1px solid ${st.border};border-radius:20px;padding:2px 9px">${st.text}</span>`;
   };
   return`<div class="daily-tc" style="border:1.5px dashed #E8B27D;margin-top:12px">
     <div class="daily-tc-hd">
@@ -5312,10 +5333,21 @@ function _buildRentCardHTML(ds,rentEvents){
         const canEdit=handled.mode!=='prepaid';
         return`<div class="cr" style="background:${st.bg}">
           <div class="cr-time">${e.time||'—'}</div>
-          <div class="cr-info"><div class="cr-name">${hEsc(e.teacher)} 老師</div><div class="cr-course">${hEsc(e.label)}${e.note?'・'+hEsc(e.note):''}</div></div>
+          <div class="cr-info"><div class="cr-name">${rentWho(e)}</div><div class="cr-course">${hEsc(e.label)}${e.note?'・'+hEsc(e.note):''}</div></div>
           <div style="display:flex;align-items:center;gap:6px">
             <span ${canEdit?`style="cursor:pointer" onclick="gcRentEditFee('${jsQ(handled.id)}')" title="點擊調整金額"`:''}>${modeChip(handled)}</span>
             <span style="font-size:13px;color:var(--ink3);cursor:pointer;text-decoration:underline" onclick="gcRentUnmark('${jsQ(handled.id)}')">取消</span>
+          </div>
+        </div>`;
+      }
+      // 場地租借・報名分潤：課後才知道金額，先標記（堂數就算進去），金額可留空、之後點「金額待補」再填
+      if(e.share){
+        return`<div class="cr" style="background:#FFF9F2">
+          <div class="cr-time">${e.time||'—'}</div>
+          <div class="cr-info"><div class="cr-name">${rentWho(e)}</div><div class="cr-course">${hEsc(e.label)}${e.note?'・'+hEsc(e.note):''}</div></div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <input type="number" id="rentFee_${domId}" placeholder="分潤（可空白）" style="width:110px;padding:6px 8px;border:1px solid var(--border);border-radius:7px;font-size:13px">
+            <button onclick="gcRentSaveShare('${kq}')" style="background:var(--teal);color:#fff;border:none;border-radius:7px;padding:5px 10px;font-size:13px;cursor:pointer;font-family:'Noto Sans TC',sans-serif">標記</button>
           </div>
         </div>`;
       }
@@ -5361,7 +5393,7 @@ function _buildRentCardHTML(ds,rentEvents){
     }).join('')}
     ${orphanRent.map(r=>`<div class="cr" style="background:${(RENT_MODE_STYLE[r.mode]||RENT_MODE_STYLE.cash).bg}">
       <div class="cr-time">${r.time||'—'}</div>
-      <div class="cr-info"><div class="cr-name">${hEsc(r.teacher)} 老師</div><div class="cr-course">${hEsc(r.label||'場租')}（日曆事件已移除）</div></div>
+      <div class="cr-info"><div class="cr-name">${rentWho(r)}</div><div class="cr-course">${hEsc(r.label||'場租')}（日曆事件已移除）</div></div>
       <div style="display:flex;align-items:center;gap:6px">${modeChip(r)}<span style="font-size:13px;color:var(--ink3);cursor:pointer;text-decoration:underline" onclick="gcRentUnmark('${jsQ(r.id)}')">取消</span></div>
     </div>`).join('')}
   </div>`;
@@ -5444,13 +5476,29 @@ async function pushTeacherLineMessage(teacher,message){
     return true;
   }catch(e){console.warn('teacher LINE push failed:',e);return false;}
 }
+// 場地租借・報名分潤：金額可留空（feePending），堂數照算；fee 存 0 而不是 null（Firebase 會把 null 欄位丟掉）
+function gcRentSaveShare(key){
+  const e=_rentEvents.find(x=>x.key===key);
+  if(!e){showToast('找不到這筆日曆事件，請重新整理核對課堂','r');return;}
+  const ds=fmt(getAdminDate());
+  if(RENT.some(r=>r.gcKey===key&&r.date===ds)){showToast('這筆已經標記過','r');return;}
+  const v=(document.getElementById('rentFee_'+gcDomId(key))?.value||'').trim();
+  const fee=v===''?0:parseInt(v);
+  if(isNaN(fee)||fee<0){showToast('金額不正確','r');return;}
+  const rec={id:'rent'+Date.now(),date:ds,time:e.time||'',teacher:e.teacher,label:e.label+(e.note?'（'+e.note+'）':''),fee,mode:'share',gcKey:key,createdAt:todayStr()};
+  if(v==='')rec.feePending=true;
+  RENT.push(rec);
+  saveRent();
+  showToast(rec.feePending?'✓ 已標記，分潤金額課後再補':'✓ 已標記 分潤 $'+fee.toLocaleString());
+  renderDaily();
+}
 function gcRentEditFee(id){
   const r=RENT.find(x=>x.id===id);if(!r)return;
-  const v=prompt('調整「'+r.teacher+'」場租金額',r.fee);
+  const v=prompt(r.mode==='share'?'填入「'+r.teacher+'」報名分潤金額':'調整「'+r.teacher+'」場租金額',r.feePending?'':r.fee);
   if(v==null)return;
   const n=parseInt(v);
   if(isNaN(n)||n<0){showToast('金額不正確','r');return;}
-  r.fee=n;saveRent();renderDaily();
+  r.fee=n;delete r.feePending;saveRent();renderDaily();
   if(document.getElementById('ap-wage')?.classList.contains('active')&&document.getElementById('wageSubWage')?.style.display!=='none')renderWage();
   showToast('✓ 場租金額已調整為 $'+n.toLocaleString());
 }
@@ -5627,6 +5675,16 @@ async function computeUnsettledDays(daysBack){
       });
     }catch(e){console.warn('未核銷提醒讀取失敗:',teacher,e);}
   }));
+  // 主日曆的「場地租借」（報名分潤）沒標記也要提醒，不然不會算進堂數（見 gcIsShareRentEv）
+  try{
+    const data=await GC.api(`/calendars/primary/events?timeMin=${tMin}&timeMax=${tMax}&singleEvents=true&orderBy=startTime&maxResults=250`);
+    (data.items||[]).forEach(ev=>{
+      if(ev.status==='cancelled'||!gcIsShareRentEv(ev))return;
+      const evDate=fmt(new Date(ev.start.dateTime));
+      if(!buckets[evDate])buckets[evDate]={pending:0,total:0,rentPending:0};
+      if(!RENT.some(r=>r.gcKey===ev.id&&r.date===evDate))buckets[evDate].rentPending++;
+    });
+  }catch(e){console.warn('未核銷提醒讀取主日曆失敗:',e);}
   const days=[];
   for(let i=daysBack;i>=0;i--){
     const dt=new Date(now.getFullYear(),now.getMonth(),now.getDate()-i);
@@ -6245,7 +6303,7 @@ function exportCSV(){
     csv+=`${g.date},${g.time||''},${g.name},${g.course} ${g.ratio},${g.teacher},$${g.fee||0},GC核銷,\n`;
   });
   RENT.filter(r=>wageInRange(r.date,mk)).sort((a,b)=>a.date.localeCompare(b.date)).forEach(r=>{
-    const rentLabel={deduct:'場租扣款',cash:'場租(已付現金)',transfer:'場租(發薪日轉帳)',prepaid:'場租(預付堂數，剩'+(r.remainingAfter??'?')+'堂)'}[r.mode]||'場租';
+    const rentLabel={deduct:'場租扣款',cash:'場租(已付現金)',transfer:'場租(發薪日轉帳)',prepaid:'場租(預付堂數，剩'+(r.remainingAfter??'?')+'堂)',share:'場地租借(報名分潤'+(r.feePending?'，金額待補':'')+')'}[r.mode]||'場租';
     csv+=`${r.date},${r.time||''},,${r.label||'場租'},${r.teacher},${r.mode==='deduct'?'-':''}$${r.fee||0},${rentLabel},\n`;
   });
   HOURLY_SHIFTS.filter(s=>s.date&&wageInRange(s.date,mk)).sort((a,b)=>(a.date+a.start).localeCompare(b.date+b.start)).forEach(s=>{
@@ -9590,6 +9648,8 @@ async function gcMatchDay(ds,opts){
       unmatched.push({key,teacher,name:parsed.name,phone:parsed.phone,calType:parsed.type,time,raw:parsed.raw});
     }
   }
+  // 主日曆的「場地租借」（報名分潤）也列進場租區，見 gcIsShareRentEv
+  for(const se of await gcShareRentEventsOn(ds))if(!rentEvents.some(e=>e.key===se.key))rentEvents.push(se);
   return{matched,unmatched,rentEvents,schAdded,rBackfilled,trialAdded,trialsAdded};
 }
 async function gcSyncToday(ev,opts){
